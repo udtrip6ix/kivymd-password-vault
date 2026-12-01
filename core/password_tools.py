@@ -1,20 +1,18 @@
+from collections import Counter
+from dataclasses import dataclass
 import secrets
 import string
-from collections import defaultdict
-from dataclasses import dataclass
 
 from core.database import VaultEntry
 
-
-AMBIGUOUS_CHARS = set("0O1lI")
-DEFAULT_SYMBOLS = "!@#$%^&*()-_=+[]{}"
+AMBIGUOUS_CHARS = "Il1O0"
 
 
 class PasswordToolsError(Exception):
     pass
 
 
-@dataclass(frozen=True)
+@dataclass
 class PasswordGenConfig:
     length: int = 16
     use_lowercase: bool = True
@@ -22,28 +20,21 @@ class PasswordGenConfig:
     use_digits: bool = True
     use_symbols: bool = True
     exclude_ambiguous: bool = True
-    custom_symbols: str = DEFAULT_SYMBOLS
 
 
-@dataclass(frozen=True)
-class AuditReport:
+@dataclass
+class PasswordAuditIssue:
+    entry: VaultEntry
+    reasons: list[str]
+    score: int
+
+
+@dataclass
+class VaultAuditReport:
     total_entries: int
-    duplicate_groups: dict[str, list[VaultEntry]]
-    weak_entries: list[tuple[VaultEntry, list[str]]]
-
-    @property
-    def duplicate_entries_count(self) -> int:
-        return sum(len(group) for group in self.duplicate_groups.values())
-
-    @property
-    def weak_entries_count(self) -> int:
-        return len(self.weak_entries)
-
-
-def _filter_charset(charset: str, exclude_ambiguous: bool) -> str:
-    if not exclude_ambiguous:
-        return charset
-    return "".join(ch for ch in charset if ch not in AMBIGUOUS_CHARS)
+    weak_count: int
+    duplicate_count: int
+    issues: list[PasswordAuditIssue]
 
 
 def generate_password(config: PasswordGenConfig | None = None) -> str:
@@ -53,75 +44,86 @@ def generate_password(config: PasswordGenConfig | None = None) -> str:
 
     pools: list[str] = []
     if cfg.use_lowercase:
-        pool = _filter_charset(string.ascii_lowercase, cfg.exclude_ambiguous)
-        if pool:
-            pools.append(pool)
+        pools.append(string.ascii_lowercase)
     if cfg.use_uppercase:
-        pool = _filter_charset(string.ascii_uppercase, cfg.exclude_ambiguous)
-        if pool:
-            pools.append(pool)
+        pools.append(string.ascii_uppercase)
     if cfg.use_digits:
-        pool = _filter_charset(string.digits, cfg.exclude_ambiguous)
-        if pool:
-            pools.append(pool)
+        pools.append(string.digits)
     if cfg.use_symbols:
-        pool = _filter_charset(cfg.custom_symbols, cfg.exclude_ambiguous)
-        if pool:
-            pools.append(pool)
+        pools.append("!@#$%^&*()-_=+[]{}:;,.?")
+
+    if cfg.exclude_ambiguous:
+        pools = ["".join(ch for ch in pool if ch not in AMBIGUOUS_CHARS) for pool in pools]
+        pools = [pool for pool in pools if pool]
 
     if not pools:
-        raise PasswordToolsError("Не выбран ни один набор символов для генерации пароля.")
+        raise PasswordToolsError("Не выбран ни один набор символов.")
     if cfg.length < len(pools):
-        raise PasswordToolsError(
-            f"Длина пароля ({cfg.length}) меньше числа выбранных наборов символов ({len(pools)})."
-        )
+        raise PasswordToolsError("Длина пароля меньше числа выбранных групп символов.")
 
-    chars: list[str] = [secrets.choice(pool) for pool in pools]
-    combined = "".join(pools)
-    chars.extend(secrets.choice(combined) for _ in range(cfg.length - len(chars)))
-
-    for i in range(len(chars) - 1, 0, -1):
-        j = secrets.randbelow(i + 1)
-        chars[i], chars[j] = chars[j], chars[i]
-
-    return "".join(chars)
+    password_chars = [secrets.choice(pool) for pool in pools]
+    all_chars = "".join(pools)
+    password_chars.extend(secrets.choice(all_chars) for _ in range(cfg.length - len(pools)))
+    secrets.SystemRandom().shuffle(password_chars)
+    return "".join(password_chars)
 
 
-def evaluate_password_weakness(password: str, min_length: int = 10) -> list[str]:
+def evaluate_password_strength(password: str) -> tuple[int, list[str]]:
     reasons: list[str] = []
-    if not password:
-        return ["пустой пароль"]
-    if len(password) < min_length:
-        reasons.append(f"длина меньше {min_length} символов")
-    if not any(c.islower() for c in password):
-        reasons.append("нет строчных букв")
-    if not any(c.isupper() for c in password):
-        reasons.append("нет заглавных букв")
-    if not any(c.isdigit() for c in password):
-        reasons.append("нет цифр")
-    if not any(not c.isalnum() for c in password):
-        reasons.append("нет спецсимволов")
-    if len(set(password)) <= 3:
-        reasons.append("слишком мало уникальных символов")
-    return reasons
+    score = 0
+
+    if len(password) >= 12:
+        score += 2
+    elif len(password) >= 8:
+        score += 1
+        reasons.append("Короткий пароль (< 12 символов)")
+    else:
+        reasons.append("Слишком короткий (< 8 символов)")
+
+    has_lower = any(ch.islower() for ch in password)
+    has_upper = any(ch.isupper() for ch in password)
+    has_digit = any(ch.isdigit() for ch in password)
+    has_symbol = any(not ch.isalnum() for ch in password)
+
+    variety = sum([has_lower, has_upper, has_digit, has_symbol])
+    if variety >= 3:
+        score += 2
+    elif variety == 2:
+        score += 1
+        reasons.append("Мало типов символов")
+    else:
+        reasons.append("Используется только один тип символов")
+
+    if len(set(password)) <= max(2, len(password) // 3):
+        reasons.append("Много повторяющихся символов")
+        score = max(0, score - 1)
+
+    return score, reasons
 
 
-def audit_entries(entries: list[VaultEntry], min_length: int = 10) -> AuditReport:
-    grouped_by_secret: dict[str, list[VaultEntry]] = defaultdict(list)
-    weak_entries: list[tuple[VaultEntry, list[str]]] = []
+def audit_vault_entries(entries: list[VaultEntry]) -> VaultAuditReport:
+    secret_counts = Counter(entry.secret for entry in entries if entry.secret)
+    weak_count = 0
+    duplicate_count = 0
+    issues: list[PasswordAuditIssue] = []
 
     for entry in entries:
-        grouped_by_secret[entry.secret].append(entry)
-        reasons = evaluate_password_weakness(entry.secret, min_length=min_length)
-        if reasons:
-            weak_entries.append((entry, reasons))
+        score, reasons = evaluate_password_strength(entry.secret)
+        is_weak = score < 3
+        is_duplicate = secret_counts[entry.secret] > 1
 
-    duplicate_groups = {
-        secret: group for secret, group in grouped_by_secret.items() if len(group) > 1
-    }
+        if is_weak:
+            weak_count += 1
+        if is_duplicate:
+            duplicate_count += 1
+            reasons = [*reasons, f"Повторяется ({secret_counts[entry.secret]} раз)"]
 
-    return AuditReport(
+        if is_weak or is_duplicate:
+            issues.append(PasswordAuditIssue(entry=entry, reasons=reasons, score=score))
+
+    return VaultAuditReport(
         total_entries=len(entries),
-        duplicate_groups=duplicate_groups,
-        weak_entries=weak_entries,
+        weak_count=weak_count,
+        duplicate_count=duplicate_count,
+        issues=issues,
     )

@@ -9,8 +9,13 @@ from kivymd.uix.textfield import MDTextField
 
 from core.crypto import CryptoError
 from core.database import DatabaseError, VaultEntry
-from core.password_tools import PasswordGenConfig, PasswordToolsError, generate_password
-from ui.widgets import VaultEntryCard
+from core.password_tools import (
+    PasswordGenConfig,
+    PasswordToolsError,
+    audit_vault_entries,
+    generate_password,
+)
+from ui.widgets import AuditIssueCard, VaultEntryCard
 
 
 class AuthScreen(MDScreen):
@@ -78,6 +83,9 @@ class VaultScreen(MDScreen):
 
     def lock_now(self) -> None:
         App.get_running_app().lock_vault()
+
+    def open_audit(self) -> None:
+        self.manager.current = "audit"
 
     def open_decoy_setup(self) -> None:
         app = App.get_running_app()
@@ -323,4 +331,54 @@ class EntryEditScreen(MDScreen):
         self.manager.current = "vault"
 
     def cancel(self) -> None:
+        self.manager.current = "vault"
+
+
+class AuditScreen(MDScreen):
+    summary_text = StringProperty("Проверка паролей...")
+    empty_text = StringProperty("Уязвимых или повторяющихся паролей не найдено.")
+    issues_count = NumericProperty(0)
+
+    def on_pre_enter(self, *args) -> None:
+        self.run_audit()
+
+    def run_audit(self) -> None:
+        app = App.get_running_app()
+        container = self.ids.audit_issues_list
+        container.clear_widgets()
+
+        if not app.db or not app.session_key:
+            self.summary_text = "Сессия не активна."
+            self.issues_count = 0
+            return
+
+        try:
+            entries = app.db.list_entries(app.session_key)
+        except (DatabaseError, CryptoError):
+            self.summary_text = "Не удалось прочитать записи."
+            self.issues_count = 0
+            return
+
+        report = audit_vault_entries(entries)
+        self.summary_text = (
+            f"Всего записей: {report.total_entries}  •  "
+            f"Слабых: {report.weak_count}  •  "
+            f"Дубликатов: {report.duplicate_count}"
+        )
+        self.issues_count = len(report.issues)
+
+        if report.total_entries == 0:
+            self.empty_text = "В хранилище пока нет записей для проверки."
+        else:
+            self.empty_text = "Все пароли надёжные и уникальные."
+
+        for issue in report.issues:
+            container.add_widget(AuditIssueCard(issue=issue, on_fix=self.open_entry_for_fix))
+
+    def open_entry_for_fix(self, entry: VaultEntry) -> None:
+        screen = self.manager.get_screen("entry_edit")
+        screen.load_entry(entry)
+        self.manager.current = "entry_edit"
+
+    def go_back(self) -> None:
         self.manager.current = "vault"

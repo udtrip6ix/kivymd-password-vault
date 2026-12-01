@@ -85,7 +85,7 @@
 
             MDTopAppBar:
                 title: "PassVault"
-                right_action_items: ([["shield-key-outline", lambda x: root.open_decoy_setup()], ["lock", lambda x: root.lock_now()]] if not app.is_decoy_mode else [["lock", lambda x: root.lock_now()]])
+                right_action_items: ([["shield-check-outline", lambda x: root.open_audit()], ["shield-key-outline", lambda x: root.open_decoy_setup()], ["lock", lambda x: root.lock_now()]] if not app.is_decoy_mode else [["shield-check-outline", lambda x: root.open_audit()], ["lock", lambda x: root.lock_now()]])
 
             MDBoxLayout:
                 orientation: "vertical"
@@ -221,3 +221,50 @@
                     size_hint_y: None
                     height: dp(46 * app.ui_scale)
                     on_release: root.save_entry()
+
+<AuditScreen>:
+    name: "audit"
+    MDBoxLayout:
+        orientation: "vertical"
+
+        MDTopAppBar:
+            title: "Аудит паролей"
+            left_action_items: [["arrow-left", lambda x: root.go_back()]]
+
+        MDBoxLayout:
+            orientation: "vertical"
+            padding: [dp(12 * app.ui_scale), dp(12 * app.ui_scale)]
+            spacing: dp(10 * app.ui_scale)
+
+            MDCard:
+                orientation: "vertical"
+                padding: dp(14 * app.ui_scale)
+                size_hint_y: None
+                height: self.minimum_height
+                radius: [dp(12 * app.ui_scale)]
+                elevation: 1
+
+                MDLabel:
+                    text: root.summary_text
+                    font_style: "Subtitle2"
+                    font_size: sp(14 * app.ui_scale)
+                    halign: "center"
+                    adaptive_height: True
+
+            MDLabel:
+                text: root.empty_text
+                font_size: sp(14 * app.ui_scale)
+                halign: "center"
+                theme_text_color: "Secondary"
+                size_hint_y: None
+                height: dp(36 * app.ui_scale) if root.issues_count == 0 else 0
+                opacity: 1 if root.issues_count == 0 else 0
+
+            MDScrollView:
+                do_scroll_x: False
+                MDBoxLayout:
+                    id: audit_issues_list
+                    orientation: "vertical"
+                    spacing: dp(8 * app.ui_scale)
+                    size_hint_y: None
+                    height: self.minimum_height

@@ -12,13 +12,14 @@ from kivymd.uix.screenmanager import MDScreenManager
 
 from core.config import (
     APP_NAME,
+    DEFAULT_AUTO_LOCK_SECONDS,
     DEFAULT_CLIPBOARD_CLEAR_SECONDS,
     get_db_path,
     get_decoy_db_path,
 )
 from core.crypto import CryptoError
 from core.database import DatabaseError, VaultDatabase
-from ui.screens import AuthScreen, EntryEditScreen, VaultScreen
+from ui.screens import AuditScreen, AuthScreen, EntryEditScreen, VaultScreen
 
 
 class PassVaultApp(MDApp):
@@ -34,6 +35,7 @@ class PassVaultApp(MDApp):
         self.session_key: bytes | None = None
         self._last_copied_secret: str | None = None
         self._clipboard_event = None
+        self._inactivity_event = None
 
     def build(self):
         self.theme_cls.theme_style = "Dark"
@@ -43,6 +45,7 @@ class PassVaultApp(MDApp):
             Window.size = (412, 892)
 
         Window.bind(size=self._update_ui_scale)
+        Window.bind(on_touch_down=self._on_user_activity, on_key_down=self._on_user_activity)
         self._update_ui_scale(Window, Window.size)
 
         data_dir = self.user_data_dir if platform == "android" else None
@@ -57,6 +60,7 @@ class PassVaultApp(MDApp):
         sm.add_widget(AuthScreen())
         sm.add_widget(VaultScreen())
         sm.add_widget(EntryEditScreen())
+        sm.add_widget(AuditScreen())
         sm.current = "auth"
         return sm
 
@@ -70,6 +74,28 @@ class PassVaultApp(MDApp):
         aspect_factor = max(0.88, min(1.12, (aspect_ratio / 2.0) ** 0.25))
         raw_scale = width_factor * aspect_factor
         self.ui_scale = max(0.85, min(1.45, raw_scale))
+
+    def _on_user_activity(self, *_args) -> None:
+        if self.session_key is not None:
+            self._reset_inactivity_timer()
+
+    def _reset_inactivity_timer(self) -> None:
+        if self._inactivity_event is not None:
+            self._inactivity_event.cancel()
+        self._inactivity_event = Clock.schedule_once(
+            self._auto_lock_due_to_inactivity, DEFAULT_AUTO_LOCK_SECONDS
+        )
+
+    def _cancel_inactivity_timer(self) -> None:
+        if self._inactivity_event is not None:
+            self._inactivity_event.cancel()
+            self._inactivity_event = None
+
+    def _auto_lock_due_to_inactivity(self, _dt) -> None:
+        self._inactivity_event = None
+        if self.session_key is not None:
+            self.lock_vault()
+            toast("Сессия заблокирована из-за бездействия")
 
     def authenticate_vault(self, password: str) -> tuple[VaultDatabase, bytes, bool]:
         if self.main_db is None or self.decoy_db is None:
@@ -97,7 +123,6 @@ class PassVaultApp(MDApp):
         if decoy_password == main_password_check:
             raise CryptoError("Пароль decoy-хранилища должен отличаться от основного.")
 
-        # Проверяем, что пароль подходит к текущему основному хранилищу
         self.main_db.unlock(main_password_check)
 
         db_path = self.decoy_db.db_path
@@ -127,9 +152,11 @@ class PassVaultApp(MDApp):
         self.db = target_db
         self.session_key = fernet_key
         self.is_decoy_mode = is_decoy
+        self._reset_inactivity_timer()
         self.root.current = "vault"
 
     def lock_vault(self) -> None:
+        self._cancel_inactivity_timer()
         self.session_key = None
         self.is_decoy_mode = False
         self.db = self.main_db
