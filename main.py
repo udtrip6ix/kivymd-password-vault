@@ -39,7 +39,7 @@ class PassVaultApp(MDApp):
 
     def build(self):
         self.theme_cls.theme_style = "Dark"
-        self.theme_cls.primary_palette = "Teal"
+        self.theme_cls.primary_palette = "Orange"
 
         if platform != "android":
             Window.size = (412, 892)
@@ -95,7 +95,6 @@ class PassVaultApp(MDApp):
         self._inactivity_event = None
         if self.session_key is not None:
             self.lock_vault()
-            toast("Сессия заблокирована из-за бездействия")
 
     def authenticate_vault(self, password: str) -> tuple[VaultDatabase, bytes, bool]:
         if self.main_db is None or self.decoy_db is None:

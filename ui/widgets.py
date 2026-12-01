@@ -16,20 +16,22 @@ class VaultEntryCard(MDCard):
     subtitle_text = StringProperty("")
     category_text = StringProperty("")
 
-    def __init__(self, entry: VaultEntry, on_open, on_copy, **kwargs) -> None:
+    def __init__(self, entry: VaultEntry, on_open, on_copy, on_toggle_favorite=None, **kwargs) -> None:
         super().__init__(**kwargs)
         self.entry = entry
         self._on_open = on_open
         self._on_copy = on_copy
+        self._on_toggle_favorite = on_toggle_favorite
 
         app = App.get_running_app()
         scale = app.ui_scale if app else 1.0
+        self._scale = scale
 
         self.orientation = "horizontal"
         self.size_hint_y = None
-        self.height = dp(68 * scale)
-        self.padding = [dp(12 * scale), dp(8 * scale)]
-        self.spacing = dp(8 * scale)
+        self.height = dp(96 * scale)
+        self.padding = [dp(12 * scale), dp(10 * scale)]
+        self.spacing = dp(4 * scale)
         self.radius = [dp(12 * scale)]
         self.elevation = 1
         self.ripple_behavior = True
@@ -40,41 +42,60 @@ class VaultEntryCard(MDCard):
         self.subtitle_text = f"{user_part} • {cat_part}"
         self.category_text = cat_part
 
-        info_box = MDBoxLayout(
+        self._info_box = MDBoxLayout(
             orientation="vertical",
-            spacing=dp(2 * scale),
+            spacing=dp(4 * scale),
             size_hint_x=1,
+            size_hint_y=None,
             pos_hint={"center_y": 0.5},
         )
+        self._info_box.bind(minimum_height=self._info_box.setter("height"))
+
         title_lbl = MDLabel(
             text=self.title_text,
-            font_style="Subtitle1",
-            font_size=sp(15 * scale),
             bold=True,
             shorten=True,
             shorten_from="right",
             adaptive_height=True,
         )
+        title_lbl.font_size = sp(30 * scale)
+
         sub_lbl = MDLabel(
             text=self.subtitle_text,
-            font_style="Caption",
-            font_size=sp(12 * scale),
             theme_text_color="Secondary",
             shorten=True,
             shorten_from="right",
             adaptive_height=True,
         )
-        info_box.add_widget(title_lbl)
-        info_box.add_widget(sub_lbl)
+        sub_lbl.font_size = sp(18 * scale)
+
+        self._info_box.add_widget(title_lbl)
+        self._info_box.add_widget(sub_lbl)
+
+        self.add_widget(self._info_box)
+
+        if self._on_toggle_favorite is not None:
+            fav_btn = MDIconButton(
+                icon="star" if entry.is_favorite else "star-outline",
+                pos_hint={"center_y": 0.5},
+                on_release=lambda _btn: self._on_toggle_favorite(self.entry),
+            )
+            self.add_widget(fav_btn)
 
         copy_btn = MDIconButton(
             icon="content-copy",
             pos_hint={"center_y": 0.5},
             on_release=lambda _btn: self._on_copy(self.entry),
         )
-
-        self.add_widget(info_box)
         self.add_widget(copy_btn)
+
+        self._info_box.bind(height=self._sync_card_height)
+        self._sync_card_height(self._info_box, self._info_box.height)
+
+    def _sync_card_height(self, _box, box_height: float) -> None:
+        vertical_padding = dp(20 * self._scale)
+        min_height = dp(92 * self._scale)
+        self.height = max(min_height, box_height + vertical_padding)
 
     def on_release(self) -> None:
         if self._on_open and self.entry is not None:
@@ -112,21 +133,21 @@ class AuditIssueCard(MDCard):
 
         title_lbl = MDLabel(
             text=issue.entry.title,
-            font_style="Subtitle1",
-            font_size=sp(15 * scale),
             bold=True,
             shorten=True,
             shorten_from="right",
             adaptive_height=True,
         )
+        title_lbl.font_size = sp(15 * scale)
+
         reasons_text = "\n".join(issue.reasons) if issue.reasons else "Требует проверки"
         self._reason_lbl = MDLabel(
             text=reasons_text,
-            font_style="Caption",
-            font_size=sp(12 * scale),
             theme_text_color="Error",
             adaptive_height=True,
         )
+        self._reason_lbl.font_size = sp(12 * scale)
+
         self._info_box.add_widget(title_lbl)
         self._info_box.add_widget(self._reason_lbl)
 

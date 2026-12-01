@@ -73,6 +73,17 @@ def test_password_generator_and_audit(tmp_path: Path) -> None:
     with pytest.raises(PasswordToolsError):
         generate_password(PasswordGenConfig(length=2))
 
+    with pytest.raises(PasswordToolsError):
+        generate_password(
+            PasswordGenConfig(
+                length=12,
+                use_lowercase=False,
+                use_uppercase=False,
+                use_digits=False,
+                use_symbols=False,
+            )
+        )
+
     db = VaultDatabase(tmp_path / "audit.db")
     key = db.initialize_vault("MasterAudit_123", iterations=20_000)
 
@@ -86,3 +97,33 @@ def test_password_generator_and_audit(tmp_path: Path) -> None:
     assert report.total_entries == 3
     assert report.duplicate_entries_count == 2
     assert report.weak_entries_count >= 1
+
+
+def test_decoy_vault_isolation_and_clean_audit(tmp_path: Path) -> None:
+    main_db = VaultDatabase(tmp_path / "vault.db")
+    decoy_db = VaultDatabase(tmp_path / "decoy.db")
+
+    main_key = main_db.initialize_vault("MainMaster_999!", iterations=20_000)
+    decoy_key = decoy_db.initialize_vault("DecoyMaster_111!", iterations=20_000)
+
+    main_db.add_entry(main_key, "Work VPN", "Vpn#Ultra99_Secret", category="Работа", is_favorite=True)
+    decoy_db.add_entry(decoy_key, "Notes", "Note#Safe88_Pass", category="Личное")
+
+    with pytest.raises(CryptoError):
+        main_db.unlock("DecoyMaster_111!")
+
+    with pytest.raises(CryptoError):
+        decoy_db.unlock("MainMaster_999!")
+
+    main_entries = main_db.list_entries(main_key)
+    decoy_entries = decoy_db.list_entries(decoy_key)
+
+    assert len(main_entries) == 1
+    assert main_entries[0].title == "Work VPN"
+    assert len(decoy_entries) == 1
+    assert decoy_entries[0].title == "Notes"
+
+    clean_report = audit_entries(main_entries, min_length=10)
+    assert clean_report.weak_entries_count == 0
+    assert clean_report.duplicate_entries_count == 0
+    assert clean_report.issues == []

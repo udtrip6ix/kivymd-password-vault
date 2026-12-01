@@ -18,6 +18,10 @@ from core.password_tools import (
 from ui.widgets import AuditIssueCard, VaultEntryCard
 
 
+def show_compact_toast(message: str) -> None:
+    toast(message)
+
+
 class AuthScreen(MDScreen):
     is_setup_mode = BooleanProperty(False)
     status_text = StringProperty("")
@@ -35,31 +39,32 @@ class AuthScreen(MDScreen):
     def submit_auth(self) -> None:
         app = App.get_running_app()
         password = self.ids.password_field.text.strip()
+        self.status_text = ""
 
         if not password:
-            self.status_text = "Введите мастер-пароль."
+            show_compact_toast("Неверный пароль")
             return
 
         if self.is_setup_mode:
             confirm = self.ids.confirm_field.text.strip()
             if len(password) < 8:
-                self.status_text = "Минимум 8 символов для мастер-пароля."
+                show_compact_toast("Минимум 8 символов")
                 return
             if password != confirm:
-                self.status_text = "Пароли не совпадают."
+                show_compact_toast("Пароли не совпадают")
                 return
             try:
                 target_db = app.main_db or app.db
                 key = target_db.initialize_vault(password)
                 is_decoy = False
-            except (DatabaseError, CryptoError) as exc:
-                self.status_text = str(exc)
+            except (DatabaseError, CryptoError):
+                show_compact_toast("Неверный пароль")
                 return
         else:
             try:
                 target_db, key, is_decoy = app.authenticate_vault(password)
-            except (DatabaseError, CryptoError) as exc:
-                self.status_text = str(exc)
+            except (DatabaseError, CryptoError):
+                show_compact_toast("Неверный пароль")
                 return
 
         self.ids.password_field.text = ""
@@ -140,18 +145,18 @@ class VaultScreen(MDScreen):
         decoy_pwd = (self._decoy_pwd_input.text if self._decoy_pwd_input else "").strip()
 
         if len(decoy_pwd) < 8:
-            toast("Пароль decoy-хранилища должен быть не короче 8 символов")
+            show_compact_toast("Минимум 8 символов")
             return
 
         try:
             app.configure_decoy_vault(decoy_pwd, main_pwd)
-        except (DatabaseError, CryptoError) as exc:
-            toast(str(exc))
+        except (DatabaseError, CryptoError):
+            show_compact_toast("Неверный пароль")
             return
 
         if self._decoy_dialog:
             self._decoy_dialog.dismiss()
-        toast("Decoy-хранилище настроено")
+        show_compact_toast("Decoy-хранилище настроено")
 
     def refresh_entries(self) -> None:
         app = App.get_running_app()
@@ -160,9 +165,14 @@ class VaultScreen(MDScreen):
             self._render_list([])
             return
         try:
-            self._all_entries = app.db.list_entries(app.session_key)
-        except (DatabaseError, CryptoError):
+            entries = app.db.list_entries(app.session_key)
+            self._all_entries = sorted(
+                entries, key=lambda e: (not e.is_favorite, e.title.lower())
+            )
+        except (DatabaseError, CryptoError) as exc:
             self._all_entries = []
+            show_compact_toast(f"Ошибка чтения: {exc}")
+
         self._apply_filter()
 
     def on_search_change(self, query: str) -> None:
@@ -182,6 +192,7 @@ class VaultScreen(MDScreen):
                 or self.search_query in e.category.lower()
             ]
             self.empty_text = "Ничего не найдено."
+
         self.entries_count = len(filtered)
         self._render_list(filtered)
 
@@ -193,8 +204,28 @@ class VaultScreen(MDScreen):
                 entry=entry,
                 on_open=self.open_edit_entry,
                 on_copy=self.copy_entry_secret,
+                on_toggle_favorite=self.toggle_entry_favorite,
             )
             container.add_widget(card)
+
+    def toggle_entry_favorite(self, entry: VaultEntry) -> None:
+        app = App.get_running_app()
+        if not app.db or not app.session_key:
+            return
+        try:
+            app.db.update_entry(
+                entry_id=entry.id,
+                fernet_key=app.session_key,
+                title=entry.title,
+                secret=entry.secret,
+                username=entry.username,
+                category=entry.category,
+                note=entry.note,
+                is_favorite=not entry.is_favorite,
+            )
+            self.refresh_entries()
+        except (DatabaseError, CryptoError) as exc:
+            show_compact_toast(f"Ошибка обновления: {exc}")
 
     def copy_entry_secret(self, entry: VaultEntry) -> None:
         App.get_running_app().copy_secret_to_clipboard(entry.secret, entry.title)
@@ -327,7 +358,11 @@ class EntryEditScreen(MDScreen):
         if self._delete_dialog:
             self._delete_dialog.dismiss()
         if app.db and self.editing_entry_id:
-            app.db.delete_entry(int(self.editing_entry_id))
+            try:
+                app.db.delete_entry(int(self.editing_entry_id))
+            except DatabaseError as exc:
+                show_compact_toast(f"Ошибка удаления: {exc}")
+                return
         self.manager.current = "vault"
 
     def cancel(self) -> None:
