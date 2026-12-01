@@ -36,6 +36,14 @@ class VaultAuditReport:
     duplicate_count: int
     issues: list[PasswordAuditIssue]
 
+    @property
+    def weak_entries_count(self) -> int:
+        return self.weak_count
+
+    @property
+    def duplicate_entries_count(self) -> int:
+        return self.duplicate_count
+
 
 def generate_password(config: PasswordGenConfig | None = None) -> str:
     cfg = config or PasswordGenConfig()
@@ -101,22 +109,46 @@ def evaluate_password_strength(password: str) -> tuple[int, list[str]]:
     return score, reasons
 
 
-def audit_vault_entries(entries: list[VaultEntry]) -> VaultAuditReport:
+def evaluate_password_weakness(password: str, min_length: int = 8) -> list[str]:
+    reasons: list[str] = []
+    if len(password) < min_length:
+        reasons.append(f"Слишком короткий (< {min_length} символов)")
+
+    has_lower = any(ch.islower() for ch in password)
+    has_upper = any(ch.isupper() for ch in password)
+    has_digit = any(ch.isdigit() for ch in password)
+    has_symbol = any(not ch.isalnum() for ch in password)
+    variety = sum([has_lower, has_upper, has_digit, has_symbol])
+
+    if variety < 2:
+        reasons.append("Недостаточно типов символов")
+
+    if password and len(set(password)) <= max(2, len(password) // 4):
+        reasons.append("Много повторяющихся символов")
+
+    return reasons
+
+
+def audit_vault_entries(
+    entries: list[VaultEntry], min_length: int = 8
+) -> VaultAuditReport:
     secret_counts = Counter(entry.secret for entry in entries if entry.secret)
     weak_count = 0
     duplicate_count = 0
     issues: list[PasswordAuditIssue] = []
 
     for entry in entries:
-        score, reasons = evaluate_password_strength(entry.secret)
-        is_weak = score < 3
+        score, _ = evaluate_password_strength(entry.secret)
+        weakness_reasons = evaluate_password_weakness(entry.secret, min_length=min_length)
+        is_weak = bool(weakness_reasons)
         is_duplicate = secret_counts[entry.secret] > 1
 
+        reasons = list(weakness_reasons)
         if is_weak:
             weak_count += 1
         if is_duplicate:
             duplicate_count += 1
-            reasons = [*reasons, f"Повторяется ({secret_counts[entry.secret]} раз)"]
+            reasons.append(f"Повторяется ({secret_counts[entry.secret]} раз)")
 
         if is_weak or is_duplicate:
             issues.append(PasswordAuditIssue(entry=entry, reasons=reasons, score=score))
@@ -127,3 +159,6 @@ def audit_vault_entries(entries: list[VaultEntry]) -> VaultAuditReport:
         duplicate_count=duplicate_count,
         issues=issues,
     )
+
+
+audit_entries = audit_vault_entries
